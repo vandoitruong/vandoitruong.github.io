@@ -1,0 +1,728 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini U-Net step by step</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one long lab notebook. Sticky control bar on top, five numbered stages
+   stacked top to bottom, a fixed tray at the bottom that spells out the current calculation. */
+:root {
+  --bg: #f4f5f8;
+  --surface: #ffffff;
+  --ink: #1a1e27;
+  --muted: #5d6675;
+  --line: #d8dce4;
+  --accent: #d9431e;          /* PyTorch orange-red: current target, stage numbers */
+  --act: #dde5ff;             /* activations (input side), as in the original demo */
+  --par: #ffdedb;             /* weights and biases */
+  --out: #d6f0da;             /* logits, probabilities, loss */
+  --grad: #ffe6b3;            /* gradients */
+  --pad: #e6e8ed;
+  --src: #2747d6;
+  --wsrc: #b3261e;
+  --c0: #f6c7b6; --c1: #d5d9e0; --c2: #b9d2f5; --c3: #bfe3b4;
+  --font-body: "Be Vietnam Pro", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #13151a; --surface: #1b1e25; --ink: #e7e9ee; --muted: #9ba4b2; --line: #2f343f;
+    --accent: #ff7a52;
+    --act: #263261; --par: #54282a; --out: #1f4a2d; --grad: #574414; --pad: #262a33;
+    --src: #8fa6ff; --wsrc: #ff8f85;
+    --c0: #7a3f2c; --c1: #454b57; --c2: #284a7d; --c3: #2f5e2a;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #13151a; --surface: #1b1e25; --ink: #e7e9ee; --muted: #9ba4b2; --line: #2f343f;
+  --accent: #ff7a52;
+  --act: #263261; --par: #54282a; --out: #1f4a2d; --grad: #574414; --pad: #262a33;
+  --src: #8fa6ff; --wsrc: #ff8f85;
+  --c0: #7a3f2c; --c1: #454b57; --c2: #284a7d; --c3: #2f5e2a;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font-family: var(--font-body); font-size: 15px; line-height: 1.55;
+}
+code, pre, .mono { font-family: var(--font-mono); }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+button, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- controls ---------- */
+.ctl { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ctl button, .ctl select {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px 9px; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.ctl button:hover { border-color: var(--muted); }
+.ctl button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ctl button:disabled { opacity: .45; cursor: default; }
+.ctl .cnt { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 4px; }
+.ctl .cnt b { color: var(--ink); }
+.ctl .pbar { width: 90px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.ctl .pbar span { display: block; height: 100%; width: 0; background: var(--accent); }
+
+/* ---------- page ---------- */
+main { max-width: 1180px; margin: 0 auto; padding: 22px 16px 40px; display: flex; flex-direction: column; gap: 30px; }
+.intro { display: flex; flex-direction: column; gap: 14px; }
+.intro h1 { font-size: 26px; font-weight: 700; letter-spacing: -.01em; }
+.intro p { margin: 0; color: var(--muted); }
+.intro-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 860px) { .intro-grid { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+.card h3 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 8px; }
+pre.code { margin: 0; font-size: 12px; line-height: 1.65; overflow-x: auto; }
+pre.code .cm { color: var(--muted); }
+pre.code .ln { display: block; padding: 0 6px; margin: 0 -6px; border-radius: 4px; }
+pre.code .ln.cur { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+.umap { width: 100%; height: auto; display: block; }
+.umap rect { fill: var(--bg); stroke: var(--line); stroke-width: 1.2; }
+.umap g.cur rect { stroke: var(--accent); stroke-width: 2.2; }
+.umap text { fill: var(--ink); font-family: var(--font-mono); font-size: 11.5px; }
+.umap text.sh { fill: var(--muted); font-size: 10px; }
+.umap text.op { fill: var(--muted); font-size: 10.5px; font-family: var(--font-body); }
+.umap path { fill: none; stroke: var(--muted); stroke-width: 1.3; }
+.umap path.skip { stroke-dasharray: 5 4; }
+.names { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); max-width: none; }
+.names b { color: var(--ink); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
+.sw.ring { background: transparent; }
+
+/* ---------- stages ---------- */
+.stage { display: flex; flex-direction: column; gap: 14px; }
+.stage > header { position: sticky; top: 0; z-index: 10; background: var(--bg); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 18px; border-bottom: 2px solid var(--ink); padding: 8px 0; }
+.stage.active > header { border-bottom-color: var(--accent); }
+.stage > header .hl { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.stage > header .num { font-family: var(--font-mono); font-weight: 700; font-size: 22px; color: var(--accent); }
+.stage > header h2 { font-size: 20px; font-weight: 700; }
+.stage > header code { font-size: 13px; color: var(--muted); }
+.stage > p { margin: 0; color: var(--muted); font-size: 14px; }
+.block { scroll-margin-top: 120px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.block.cur { border-color: var(--accent); }
+.block > h3 { font-size: 15px; font-weight: 600; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.block > h3 code { font-size: 12px; font-weight: 400; color: var(--muted); }
+.defs { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; margin-top: -6px; }
+.defs div { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
+.defs code { font-size: 12px; background: var(--bg); border-radius: 4px; padding: 1px 6px; }
+.defs span { color: var(--muted); }
+.row { display: flex; flex-wrap: wrap; gap: 14px 16px; align-items: flex-start; }
+.op { align-self: flex-start; margin-top: 46px; font-family: var(--font-mono); font-size: 13px; color: var(--muted); padding: 0 2px; white-space: nowrap; }
+.stack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.tensor { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; --cw: 30px; }
+.tensor.wide { --cw: 52px; }
+.tensor > .th { font-size: 12.5px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.tensor > .th .tn { font-family: var(--font-mono); font-weight: 700; }
+.tensor > .th .ts { font-family: var(--font-mono); color: var(--muted); font-size: 11.5px; }
+.tensor > .th .tnote { color: var(--muted); font-size: 11.5px; }
+.slices { display: flex; flex-direction: column; gap: 8px; overflow-x: auto; padding: 3px; margin: -3px; }
+.srow { display: flex; gap: 14px; align-items: flex-start; }
+.scol { display: flex; flex-direction: column; gap: 8px; }
+.slice { display: flex; flex-direction: column; gap: 3px; }
+.slice > .sl { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.grid { display: grid; gap: 2px; width: max-content; }
+.cell {
+  width: var(--cw); height: 26px; display: grid; place-items: center;
+  font-family: var(--font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums;
+  border-radius: 3px; border: 1px solid transparent; background: var(--act); position: relative;
+}
+.cell.par { background: var(--par); }
+.cell.out { background: var(--out); }
+.cell.grad { background: var(--grad); }
+.cell.cls[data-cls="0"] { background: var(--c0); }
+.cell.cls[data-cls="1"] { background: var(--c1); }
+.cell.cls[data-cls="2"] { background: var(--c2); }
+.cell.cls[data-cls="3"] { background: var(--c3); }
+.cell.pad { background: var(--pad); color: var(--muted); }
+.cell.zero { color: var(--muted); }
+.cell.empty { background: transparent !important; border: 1px dashed var(--line); color: transparent; }
+.cell.click { cursor: pointer; }
+.cell.src { box-shadow: 0 0 0 2px var(--src); z-index: 1; }
+.cell.wsrc { box-shadow: 0 0 0 2px var(--wsrc); z-index: 1; }
+.cell.tgt { box-shadow: 0 0 0 3px var(--accent); z-index: 2; font-weight: 700; }
+.lab { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); display: grid; place-items: center; padding: 0 5px; white-space: nowrap; }
+.lab.rowl { justify-items: end; }
+.fx { background: var(--bg); border-radius: 8px; padding: 10px 12px; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.8; overflow-x: auto; }
+.fx div { white-space: nowrap; }
+.fx .say { font-family: var(--font-body); color: var(--muted); font-size: 12.5px; white-space: normal; }
+.flag { font-size: 13.5px; padding: 8px 12px; border-radius: 8px; border: 1px dashed var(--line); color: var(--muted); }
+.flag.on { border: 1px solid var(--line); background: var(--out); color: var(--ink); }
+.flag .when-on { display: none; } .flag.on .when-on { display: inline; } .flag.on .when-off { display: none; }
+.result { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+
+/* ---------- worked calculation, under each block's formula ---------- */
+.calc { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; padding: 10px 12px; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.75; overflow-x: auto; display: flex; flex-direction: column; gap: 3px; }
+.calc .ct { font-family: var(--font-body); font-size: 12px; color: var(--muted); }
+.calc .ct b { font-family: var(--font-mono); font-size: 13.5px; color: var(--accent); margin-left: 6px; }
+.calc i { font-style: normal; color: var(--muted); }
+.calc .say { font-family: var(--font-body); color: var(--muted); }
+.calc.idle { border-left-color: var(--line); }
+.calc .pre { white-space: pre; }
+.calc .p { color: var(--muted); opacity: .75; }
+/* ---------- connecting lines, as in the reference demo ---------- */
+.block { position: relative; }
+svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; overflow: visible; }
+svg.wires line { stroke: var(--ink); stroke-width: 1; opacity: .55; }
+</style>
+</head>
+<body>
+
+<main>
+  <section class="intro">
+    <h1>Mini U-Net: one PyTorch training iteration, cell by cell</h1>
+    <p>A 3×3 RGB image goes through an encoder, a neck, a decoder and a skip connection, and comes out as 4 class masks. This page works through one full training iteration with real numbers, with every tensor in PyTorch's <code>(N, C, H, W)</code> layout. The five stages run independently: each has its own controls and already holds every tensor it needs from the stages before it, so you can start anywhere. Press <b>Next</b> to compute one cell at a time, or click any computed cell to see how it was obtained.</p>
+    <div class="intro-grid">
+      <div class="card">
+        <h3>The U</h3>
+        <svg class="umap" viewBox="0 0 640 152" role="img" aria-label="Network diagram: x goes down to the encoder, across the neck, up the decoder, is concatenated with x through the skip, then through the head to the logits">
+          <path d="M56 50 V120 H100"/><path d="M200 120 H244"/><path d="M344 120 H388"/><path d="M440 100 V54"/>
+          <path class="skip" d="M104 30 H388"/><path d="M488 30 H532"/>
+          <path d="M96 116 l6 4 l-6 4 M240 116 l6 4 l-6 4 M384 116 l6 4 l-6 4 M436 60 l4 -6 l4 6 M384 26 l6 4 l-6 4 M528 26 l6 4 l-6 4"/>
+          <text class="op" x="62" y="96">enc + ReLU</text><text class="op" x="204" y="112">neck</text><text class="op" x="356" y="112">up</text>
+          <text class="op" x="218" y="24">skip (torch.cat)</text><text class="op" x="496" y="24">head</text>
+          <g data-map="x"><rect x="8" y="10" width="96" height="40" rx="6"/><text x="18" y="27">x</text><text class="sh" x="18" y="42">(1, 3, 3, 3)</text></g>
+          <g data-map="enc"><rect x="104" y="100" width="96" height="40" rx="6"/><text x="114" y="117">A1</text><text class="sh" x="114" y="132">(1, 2, 2, 2)</text></g>
+          <g data-map="neck"><rect x="248" y="100" width="96" height="40" rx="6"/><text x="258" y="117">A2</text><text class="sh" x="258" y="132">(1, 2, 2, 2)</text></g>
+          <g data-map="up"><rect x="392" y="100" width="96" height="40" rx="6"/><text x="402" y="117">U</text><text class="sh" x="402" y="132">(1, 2, 3, 3)</text></g>
+          <g data-map="cat"><rect x="392" y="10" width="96" height="40" rx="6"/><text x="402" y="27">C</text><text class="sh" x="402" y="42">(1, 5, 3, 3)</text></g>
+          <g data-map="head"><rect x="536" y="10" width="96" height="40" rx="6"/><text x="546" y="27">Z (logits)</text><text class="sh" x="546" y="42">(1, 4, 3, 3)</text></g>
+        </svg>
+        <p class="names"><b>Notation.</b> Z = value before the activation, A = value after ReLU, so Z1/A1 belong to the encoder and Z2/A2 to the neck. U = up-convolution (decoder) output, C = concat of U and x, Z = logits. W1…W4 and b1…b4 are the weights and biases of the encoder, neck, decoder and head. A leading d is a gradient (dA1 = ∂L/∂A1).</p>
+        <div class="legend" style="margin-top:10px">
+          <span><i class="sw" style="background:var(--act)"></i>activation</span>
+          <span><i class="sw" style="background:var(--par)"></i>weights, biases</span>
+          <span><i class="sw" style="background:var(--out)"></i>logits, probabilities, loss</span>
+          <span><i class="sw" style="background:var(--grad)"></i>gradient</span>
+          <span><i class="sw ring" style="box-shadow:0 0 0 3px var(--accent)"></i>cell being computed</span>
+          <span><i class="sw ring" style="box-shadow:0 0 0 2px var(--src)"></i>inputs it reads</span>
+          <span><i class="sw ring" style="box-shadow:0 0 0 2px var(--wsrc)"></i>weights it uses</span>
+        </div>
+      </div>
+      <div class="card">
+        <h3>The same thing in PyTorch</h3>
+<pre class="code"><span class="ln">enc  = nn.Conv2d(3, 2, 3, stride=2, padding=1)</span><span class="ln">neck = nn.Conv2d(2, 2, 3, padding=1)</span><span class="ln">up   = nn.ConvTranspose2d(2, 2, 3, stride=2, padding=1)</span><span class="ln">head = nn.Conv2d(5, 4, 1)</span><span class="ln"> </span><span class="ln">def model(x):                      <span class="cm"># (1, 3, 3, 3)</span></span><span class="ln">    a1 = F.relu(enc(x))            <span class="cm"># (1, 2, 2, 2)</span></span><span class="ln">    a2 = F.relu(neck(a1))          <span class="cm"># (1, 2, 2, 2)</span></span><span class="ln">    u  = up(a2)                    <span class="cm"># (1, 2, 3, 3)</span></span><span class="ln">    c  = torch.cat([u, x], dim=1)  <span class="cm"># (1, 5, 3, 3)</span></span><span class="ln">    return head(c)                 <span class="cm"># (1, 4, 3, 3)</span></span><span class="ln"> </span><span class="ln" data-stage="1">out  = model(x)                    <span class="cm"># 1</span></span><span class="ln" data-stage="2">loss = F.cross_entropy(out, y)     <span class="cm"># 2</span></span><span class="ln" data-stage="3 4">loss.backward()                    <span class="cm"># 3 and 4</span></span><span class="ln" data-stage="5">optimizer.step()                   <span class="cm"># 5, SGD lr = 0.1</span></span><span class="ln" data-stage="5">optimizer.zero_grad()              <span class="cm"># 5</span></span></pre>
+      </div>
+    </div>
+  </section>
+
+  <div id="stages"></div>
+</main>
+
+
+<script>
+"use strict";
+/* ============================== data ============================== */
+const DATA = {"x":[[[1,1,0],[1,1,0],[0,1,1]],[[2,1,2],[2,1,0],[0,2,2]],[[0,1,0],[1,0,0],[2,2,1]]],"y":[[1,1,3],[0,1,3],[0,2,2]],"W1":[[[[-1,-1,1],[0,1,1],[0,1,-1]],[[1,0,1],[-1,-1,0],[-1,1,-1]],[[1,1,-1],[0,-1,0],[-1,0,0]]],[[[0,-1,-1],[1,0,0],[1,1,-1]],[[1,1,0],[0,-1,-1],[0,0,-1]],[[1,-1,-1],[1,0,-1],[1,1,-1]]]],"b1":[1,0],"W2":[[[[0,1,-1],[-1,0,0],[-1,0,-1]],[[-1,1,1],[1,1,-1],[1,0,0]]],[[[0,-1,-1],[-1,-1,1],[1,0,1]],[[-1,0,0],[0,1,-1],[0,0,0]]]],"b2":[0,1],"W3":[[[[0,-1,-1],[-1,-1,-1],[-1,-1,-1]],[[0,-1,0],[-1,-1,-1],[0,0,1]]],[[[0,-1,1],[-1,0,-1],[0,-1,-1]],[[1,0,1],[-1,1,1],[1,1,0]]]],"b3":[0,0],"W4":[[1,-1,-1,0,0],[-1,0,-1,0,1],[0,0,1,-1,1],[-1,0,-1,1,-1]],"b4":[0,0,0,0]};
+const LR = 0.1, NPIX = 9;
+const CLS = ["person", "background", "car", "tree"];
+const RGB = ["R", "G", "B"];
+
+/* ============================== tensors ============================== */
+function T(shape) { return { shape, d: new Float64Array(shape.reduce((a, b) => a * b, 1)) }; }
+function fromNested(a) {
+  const shape = []; let p = a; while (Array.isArray(p)) { shape.push(p.length); p = p[0]; }
+  const t = T(shape); t.d.set(a.flat(Infinity)); return t;
+}
+function inb(t, idx) { for (let a = 0; a < idx.length; a++) if (idx[a] < 0 || idx[a] >= t.shape[a]) return false; return true; }
+function off(t, idx) { let o = 0; for (let a = 0; a < idx.length; a++) o = o * t.shape[a] + idx[a]; return o; }
+function g(t, ...idx) { return inb(t, idx) ? t.d[off(t, idx)] : 0; }
+function st(t, v, ...idx) { t.d[off(t, idx)] = v; }
+function eachIdx(shape, fn) {
+  const idx = shape.map(() => 0), n = shape.reduce((a, b) => a * b, 1);
+  for (let q = 0; q < n; q++) { fn(idx.slice()); for (let a = shape.length - 1; a >= 0; a--) { if (++idx[a] < shape[a]) break; idx[a] = 0; } }
+}
+const R3 = [0, 1, 2];
+
+function forward(p, x, y) {
+  const s = {};
+  const Z1 = T([2, 2, 2]), Z2 = T([2, 2, 2]), U = T([2, 3, 3]), C = T([5, 3, 3]), Z = T([4, 3, 3]), P = T([4, 3, 3]), pl = T([3, 3]), pred = T([3, 3]);
+  eachIdx([2, 2, 2], ([k, i, j]) => { let a = p.b1.d[k];
+    for (let c = 0; c < 3; c++) for (const u of R3) for (const v of R3) a += g(x, c, 2 * i + u - 1, 2 * j + v - 1) * g(p.W1, k, c, u, v);
+    st(Z1, a, k, i, j); });
+  const A1 = T([2, 2, 2]); Z1.d.forEach((v, q) => A1.d[q] = Math.max(0, v));
+  eachIdx([2, 2, 2], ([k, i, j]) => { let a = p.b2.d[k];
+    for (let c = 0; c < 2; c++) for (const u of R3) for (const v of R3) a += g(A1, c, i + u - 1, j + v - 1) * g(p.W2, k, c, u, v);
+    st(Z2, a, k, i, j); });
+  const A2 = T([2, 2, 2]); Z2.d.forEach((v, q) => A2.d[q] = Math.max(0, v));
+  eachIdx([2, 3, 3], ([k, pp, q]) => { let a = p.b3.d[k];
+    for (let c = 0; c < 2; c++) for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) a += g(A2, c, i, j) * g(p.W3, c, k, pp + 1 - 2 * i, q + 1 - 2 * j);
+    st(U, a, k, pp, q); });
+  eachIdx([5, 3, 3], ([c, i, j]) => st(C, c < 2 ? g(U, c, i, j) : g(x, c - 2, i, j), c, i, j));
+  eachIdx([4, 3, 3], ([k, i, j]) => { let a = p.b4.d[k]; for (let c = 0; c < 5; c++) a += g(C, c, i, j) * g(p.W4, k, c); st(Z, a, k, i, j); });
+  let L = 0;
+  eachIdx([3, 3], ([i, j]) => { let sum = 0, best = 0;
+    for (let k = 0; k < 4; k++) sum += Math.exp(g(Z, k, i, j));
+    for (let k = 0; k < 4; k++) { st(P, Math.exp(g(Z, k, i, j)) / sum, k, i, j); if (g(P, k, i, j) > g(P, best, i, j)) best = k; }
+    st(pred, best, i, j); const l = -Math.log(g(P, g(y, i, j), i, j)); st(pl, l, i, j); L += l; });
+  const Lt = T([1]); Lt.d[0] = L / NPIX;
+  return Object.assign(s, { Z1, A1, Z2, A2, U, C, Z, P, pl, pred, L: Lt });
+}
+function backward(p, x, y, s) {
+  const dZ = T([4, 3, 3]), dU = T([2, 3, 3]), dA2 = T([2, 2, 2]), dZ2 = T([2, 2, 2]), dA1 = T([2, 2, 2]), dZ1 = T([2, 2, 2]);
+  eachIdx([4, 3, 3], ([k, i, j]) => st(dZ, (g(s.P, k, i, j) - (g(y, i, j) === k ? 1 : 0)) / NPIX, k, i, j));
+  eachIdx([2, 3, 3], ([c, i, j]) => { let a = 0; for (let k = 0; k < 4; k++) a += g(dZ, k, i, j) * g(p.W4, k, c); st(dU, a, c, i, j); });
+  eachIdx([2, 2, 2], ([c, i, j]) => { let a = 0;
+    for (let k = 0; k < 2; k++) for (const u of R3) for (const v of R3) a += g(dU, k, 2 * i + u - 1, 2 * j + v - 1) * g(p.W3, c, k, u, v);
+    st(dA2, a, c, i, j); });
+  dA2.d.forEach((v, q) => dZ2.d[q] = s.Z2.d[q] > 0 ? v : 0);
+  eachIdx([2, 2, 2], ([c, i, j]) => { let a = 0;
+    for (let k = 0; k < 2; k++) for (const u of R3) for (const v of R3) a += g(dZ2, k, i - u + 1, j - v + 1) * g(p.W2, k, c, u, v);
+    st(dA1, a, c, i, j); });
+  dA1.d.forEach((v, q) => dZ1.d[q] = s.Z1.d[q] > 0 ? v : 0);
+  const dW4 = T([4, 5]), db4 = T([4]), dW3 = T([2, 2, 3, 3]), db3 = T([2]), dW2 = T([2, 2, 3, 3]), db2 = T([2]), dW1 = T([2, 3, 3, 3]), db1 = T([2]);
+  eachIdx([4, 5], ([k, c]) => { let a = 0; eachIdx([3, 3], ([i, j]) => a += g(dZ, k, i, j) * g(s.C, c, i, j)); st(dW4, a, k, c); });
+  for (let k = 0; k < 4; k++) eachIdx([3, 3], ([i, j]) => db4.d[k] += g(dZ, k, i, j));
+  eachIdx([2, 2, 3, 3], ([c, k, u, v]) => { let a = 0; eachIdx([2, 2], ([i, j]) => a += g(s.A2, c, i, j) * g(dU, k, 2 * i + u - 1, 2 * j + v - 1)); st(dW3, a, c, k, u, v); });
+  for (let k = 0; k < 2; k++) eachIdx([3, 3], ([i, j]) => db3.d[k] += g(dU, k, i, j));
+  eachIdx([2, 2, 3, 3], ([k, c, u, v]) => { let a = 0; eachIdx([2, 2], ([i, j]) => a += g(dZ2, k, i, j) * g(s.A1, c, i + u - 1, j + v - 1)); st(dW2, a, k, c, u, v); });
+  for (let k = 0; k < 2; k++) eachIdx([2, 2], ([i, j]) => db2.d[k] += g(dZ2, k, i, j));
+  eachIdx([2, 3, 3, 3], ([k, c, u, v]) => { let a = 0; eachIdx([2, 2], ([i, j]) => a += g(dZ1, k, i, j) * g(x, c, 2 * i + u - 1, 2 * j + v - 1)); st(dW1, a, k, c, u, v); });
+  for (let k = 0; k < 2; k++) eachIdx([2, 2], ([i, j]) => db1.d[k] += g(dZ1, k, i, j));
+  return { dZ, dU, dA2, dZ2, dA1, dZ1, dW4, db4, dW3, db3, dW2, db2, dW1, db1 };
+}
+
+/* textbook notation: Z = pre-activation, A = activation, U = up-conv output, C = concat */
+const MAP = { W1: "W1", b1: "b1", W2: "W2", b2: "b2", W3: "W3", b3: "b3", W4: "W4", b4: "b4",
+  Z1: "Z1", A1: "A1", Z2: "Z2", A2: "A2", U: "U", C: "C", Z: "Z", dZ: "dZ", dU: "dU", dA2: "dA2", dZ2: "dZ2", dA1: "dA1", dZ1: "dZ1",
+  dW1: "dW1", db1: "db1", dW2: "dW2", db2: "db2", dW3: "dW3", db3: "db3", dW4: "dW4", db4: "db4" };
+const RAW = {}; for (const k in DATA) RAW[k] = fromNested(DATA[k]);
+const RAWP = ["W1", "b1", "W2", "b2", "W3", "b3", "W4", "b4"];
+const P0 = Object.fromEntries(RAWP.map(k => [k, RAW[k]]));
+const FW = forward(P0, RAW.x, RAW.y), BW = backward(P0, RAW.x, RAW.y, FW);
+const S = { x: RAW.x, y: RAW.y };                 // every tensor by its display name
+for (const k of RAWP) S[MAP[k]] = RAW[k];
+for (const k in FW) S[MAP[k] || k] = FW[k];
+for (const k in BW) S[MAP[k] || k] = BW[k];
+const P1 = {};
+for (const k of RAWP) { const t = T(RAW[k].shape); RAW[k].d.forEach((v, q) => t.d[q] = v - LR * BW["d" + k].d[q]); P1[k] = t; S[MAP[k] + "_new"] = t; }
+S.L2 = forward(P1, RAW.x, RAW.y).L;
+
+/* ============================== formatting ============================== */
+const WIDE = {};
+for (const k in S) WIDE[k] = Array.from(S[k].d).some(v => !Number.isInteger(v));
+function f(v) {
+  if (Math.abs(v) < 5e-4 && !Number.isInteger(v)) v = 0;
+  const s = Number.isInteger(v) ? String(Math.abs(v)) : Math.abs(v).toFixed(3);
+  return (v < 0 ? "−" : "") + s;
+}
+const pv = v => (v < 0 ? "(" + f(v) + ")" : f(v));
+const term = (a, b) => pv(a) + "·" + pv(b);
+const sum = a => a.reduce((x, y) => x + y, 0);
+const K = (t, ...idx) => t + ":" + idx.join(",");
+const keysOf = name => { const out = []; eachIdx(S[name].shape, idx => out.push(K(name, ...idx))); return out; };
+const SCH = ["U₀", "U₁", "R", "G", "B"];
+
+/* ============================== steps ============================== */
+const steps = [], revealAt = {};
+function add(o) { o.i = steps.length; o.tgt = o.tgt || o.reveal; steps.push(o); for (const k of o.reveal) revealAt[k] = o.i; }
+const STAGE = ["", "Forward", "Softmax & Loss", "Backward dZ", "Backward dW", "Optimizer step & zero_grad"];
+
+function convSteps(out, inp, W, b, stride, block, map, chan) {
+  const [KK, H, Wd] = S[out].shape, Cin = S[inp].shape[0];
+  eachIdx([KK, H, Wd], ([k, i, j]) => {
+    const src = [], w = [], lines = [], sums = []; let skipped = 0;
+    const head = `${out}[0,${k},${i},${j}]`, ind = " ".repeat(head.length), bias = S[b].d[k];
+    for (let c = 0; c < Cin; c++) {                 // one line per input channel, always 9 products
+      const ts = []; let sc = 0;
+      for (const u of R3) for (const v of R3) {
+        const r = stride * i + u - 1, q = stride * j + v - 1, ok = inb(S[inp], [c, r, q]), a = g(S[inp], c, r, q), wv = g(S[W], k, c, u, v);
+        src.push(K(inp, c, r, q)); w.push(K(W, k, c, u, v));
+        ts.push(ok ? `${pv(a)}·${pv(wv)}` : `<span class="p">${pv(a)}·${pv(wv)}</span>`); sc += a * wv; if (!ok) skipped++;
+      }
+      sums.push(sc);
+      lines.push(`<span class="pre">${c ? ind + " + " : `<b>${head}</b> = `}(${ts.join(" + ")})   <i>← ${chan ? chan[c] : `${inp}[0,${c}]`}, gives ${f(sc)}</i></span>`);
+    }
+    w.push(K(b, k));
+    lines.push(`<span class="pre">${ind} + ${pv(bias)}   <i>← ${b}[${k}]</i></span>`);
+    lines.push(`<span class="pre">${ind} = ${sums.map(pv).join(" + ")} + ${pv(bias)} = <b>${f(g(S[out], k, i, j))}</b></span>`);
+    lines.push(`<span class="say">Every term is (${inp} value, blue outline) · (${W}[${k}] value, red outline). The 9 terms of a line follow the 3×3 window left to right, top to bottom.${skipped ? " Greyed terms fall on the padding, so they are 0." : ""}</span>`);
+    add({ stage: 1, block, map, group: out, title: head, reveal: [K(out, k, i, j)], src, w, calc: lines });
+  });
+}
+function reluStep(out, inp, block, map) {
+  const lines = [`<span class="say">ReLU keeps positive values and turns negative ones into 0.</span>`];
+  for (let c = 0; c < 2; c++) { const ts = []; eachIdx([2, 2], ([i, j]) => ts.push(`max(0, ${f(g(S[inp], c, i, j))}) = ${f(g(S[out], c, i, j))}`)); lines.push(`<i>${out}[0,${c}]:</i> ${ts.join(",  ")}`); }
+  add({ stage: 1, block, map, group: out, title: `${out} = ReLU(${inp})`, reveal: keysOf(out), src: keysOf(inp), w: [], calc: lines });
+}
+
+/* ---- 1. forward ---- */
+convSteps("Z1", "x", "W1", "b1", 2, "b-enc", "enc", RGB);
+reluStep("A1", "Z1", "b-enc", "enc");
+convSteps("Z2", "A1", "W2", "b2", 1, "b-neck", "neck");
+reluStep("A2", "Z2", "b-neck", "neck");
+eachIdx([2, 3, 3], ([k, p, q]) => {
+  const src = [], w = [], lines = [], sums = [];
+  for (let c = 0; c < 2; c++) { const ts = []; let sc = 0;
+    eachIdx([2, 2], ([i, j]) => { const u = p + 1 - 2 * i, v = q + 1 - 2 * j;
+      if (u < 0 || u > 2 || v < 0 || v > 2) return;
+      src.push(K("A2", c, i, j)); w.push(K("W3", c, k, u, v));
+      ts.push(`A2[0,${c},${i},${j}]·W3[${c},${k},${u},${v}] = ${term(g(S.A2, c, i, j), g(S.W3, c, k, u, v))}`); sc += g(S.A2, c, i, j) * g(S.W3, c, k, u, v); });
+    sums.push(sc); lines.push(`<i>A2[0,${c}]:</i> ${ts.join("  +  ")}  → ${f(sc)}`); }
+  w.push(K("b3", k));
+  lines.push(`<b>U[0,${k},${p},${q}]</b> = ${sums.map(pv).join(" + ")} + b3[${k}] = <b>${f(g(S.U, k, p, q))}</b>`);
+  lines.push(`<span class="say">Only the A2 cells whose stamped kernel reaches position (${p},${q}) contribute.</span>`);
+  add({ stage: 1, block: "b-up", map: "up", group: "U", title: `U[0,${k},${p},${q}]`, reveal: [K("U", k, p, q)], src, w, calc: lines });
+});
+add({ stage: 1, block: "b-head", map: "cat", group: "C", title: "C = torch.cat([U, x], dim=1)", reveal: keysOf("C"), src: keysOf("U").concat(keysOf("x")), w: [],
+  calc: [`<span class="say">Concatenation along the channel axis, no arithmetic: the 2 channels of U come first, then R, G, B of x.</span>`, `C[0,0:2] = U,   C[0,2:5] = x   →   shape (1, 5, 3, 3)`] });
+eachIdx([4, 3, 3], ([k, i, j]) => {
+  const src = [], w = [], ts = [];
+  for (let c = 0; c < 5; c++) { src.push(K("C", c, i, j)); w.push(K("W4", k, c)); ts.push(term(g(S.C, c, i, j), g(S.W4, k, c))); }
+  w.push(K("b4", k));
+  add({ stage: 1, block: "b-head", map: "head", group: "Z", title: `Z[0,${k},${i},${j}]  (${CLS[k]})`, reveal: [K("Z", k, i, j)], src, w,
+    calc: [`<i>${SCH.join(", ")} at pixel (${i},${j}), each times row "${CLS[k]}" of W4:</i>`, `<b>Z[0,${k},${i},${j}]</b> = ${ts.join(" + ")} + ${pv(S.b4.d[k])} = <b>${f(g(S.Z, k, i, j))}</b>`] });
+});
+
+/* ---- 2. softmax & loss ---- */
+eachIdx([3, 3], ([i, j]) => {
+  const z = [0, 1, 2, 3].map(k => g(S.Z, k, i, j)), e = z.map(Math.exp), tot = sum(e), yy = g(S.y, i, j), pr = g(S.pred, i, j);
+  const lines = [`Σ = ${z.map(v => `e^${pv(v)}`).join(" + ")} = ${e.map(f).join(" + ")} = ${f(tot)}`];
+  for (let k = 0; k < 4; k++) lines.push(`<b>P[0,${k},${i},${j}]</b> = ${f(e[k])} / ${f(tot)} = <b>${f(g(S.P, k, i, j))}</b>  <i>${CLS[k]}</i>`);
+  lines.push(`<span class="say">Largest probability: class ${pr} (${CLS[pr]}). True label: class ${yy} (${CLS[yy]}).</span>`);
+  add({ stage: 2, block: "b-soft", group: "P", title: `Softmax at pixel (${i},${j})`, reveal: [0, 1, 2, 3].map(k => K("P", k, i, j)).concat([K("pred", i, j)]), src: [0, 1, 2, 3].map(k => K("Z", k, i, j)), w: [], calc: lines });
+});
+eachIdx([3, 3], ([i, j]) => { const yy = g(S.y, i, j);
+  add({ stage: 2, block: "b-loss", group: "pl", title: `ℓ[${i},${j}]`, reveal: [K("pl", i, j)], src: [K("P", yy, i, j), K("y", i, j)], w: [],
+    calc: [`<i>label y[0,${i},${j}] = ${yy} (${CLS[yy]}), so take the probability of class ${yy}:</i>`, `<b>ℓ[${i},${j}]</b> = −ln P[0,${yy},${i},${j}] = −ln(${f(g(S.P, yy, i, j))}) = <b>${f(g(S.pl, i, j))}</b>`] }); });
+add({ stage: 2, block: "b-loss", group: "L", title: "L", reveal: [K("L", 0)], src: keysOf("pl"), w: [],
+  calc: [`<b>L</b> = (${Array.from(S.pl.d).map(f).join(" + ")}) / 9`, `  = ${f(sum(Array.from(S.pl.d)))} / 9 = <b>${f(S.L.d[0])}</b>`] });
+
+/* ---- 3. backward dZ ---- */
+eachIdx([3, 3], ([i, j]) => { const yy = g(S.y, i, j), lines = [];
+  for (let k = 0; k < 4; k++) lines.push(`<b>dZ[0,${k},${i},${j}]</b> = (${f(g(S.P, k, i, j))} − ${k === yy ? 1 : 0}) / 9 = <b>${f(g(S.dZ, k, i, j))}</b>  <i>${CLS[k]}${k === yy ? ", true class" : ""}</i>`);
+  add({ stage: 3, block: "b-dz", map: "head", group: "dZ", title: `dZ at pixel (${i},${j})`, reveal: [0, 1, 2, 3].map(k => K("dZ", k, i, j)), src: [0, 1, 2, 3].map(k => K("P", k, i, j)).concat([K("y", i, j)]), w: [], calc: lines }); });
+eachIdx([2, 3, 3], ([c, i, j]) => { const src = [], w = [], ts = [];
+  for (let k = 0; k < 4; k++) { src.push(K("dZ", k, i, j)); w.push(K("W4", k, c)); ts.push(term(g(S.dZ, k, i, j), g(S.W4, k, c))); }
+  add({ stage: 3, block: "b-du", map: "cat", group: "dU", title: `dU[0,${c},${i},${j}]`, reveal: [K("dU", c, i, j)], src, w,
+    calc: [`<i>the 4 classes at pixel (${i},${j}), each times column ${SCH[c]} of W4:</i>`, `<b>dU[0,${c},${i},${j}]</b> = ${ts.join(" + ")} = <b>${f(g(S.dU, c, i, j))}</b>`] }); });
+eachIdx([2, 2, 2], ([c, i, j]) => { const src = [], w = [], lines = [], sums = [];
+  for (let k = 0; k < 2; k++) { const ts = []; let sc = 0;
+    for (const u of R3) for (const v of R3) { const r = 2 * i + u - 1, q = 2 * j + v - 1; if (!inb(S.dU, [k, r, q])) continue;
+      src.push(K("dU", k, r, q)); w.push(K("W3", c, k, u, v)); ts.push(term(g(S.dU, k, r, q), g(S.W3, c, k, u, v))); sc += g(S.dU, k, r, q) * g(S.W3, c, k, u, v); }
+    sums.push(sc); lines.push(`<i>dU[0,${k}]·W3[${c},${k}]:</i> ${ts.join(" + ")} = ${f(sc)}`); }
+  lines.push(`<b>dA2[0,${c},${i},${j}]</b> = ${sums.map(pv).join(" + ")} = <b>${f(g(S.dA2, c, i, j))}</b>`);
+  add({ stage: 3, block: "b-da2", map: "up", group: "dA2", title: `dA2[0,${c},${i},${j}]`, reveal: [K("dA2", c, i, j)], src, w, calc: lines }); });
+function maskStep(out, inp, z, block, map) {
+  const lines = [`<span class="say">Where ReLU was off (${z} ≤ 0) the gradient is blocked to 0.</span>`];
+  for (let c = 0; c < 2; c++) { const ts = []; eachIdx([2, 2], ([i, j]) => ts.push(`${pv(g(S[inp], c, i, j))}·${g(S[z], c, i, j) > 0 ? 1 : 0} <i>(${z} = ${f(g(S[z], c, i, j))})</i>`)); lines.push(`<i>${out}[0,${c}]:</i> ${ts.join(",  ")}`); }
+  add({ stage: 3, block, map, group: out, title: `${out} = ${inp} ⊙ 1[${z} > 0]`, reveal: keysOf(out), src: keysOf(inp).concat(keysOf(z)), w: [], calc: lines });
+}
+maskStep("dZ2", "dA2", "Z2", "b-da2", "neck");
+eachIdx([2, 2, 2], ([c, i, j]) => { const src = [], w = [], lines = [], sums = [];
+  for (let k = 0; k < 2; k++) { const ts = []; let sc = 0;
+    for (const u of R3) for (const v of R3) { const r = i - u + 1, q = j - v + 1; if (!inb(S.dZ2, [k, r, q])) continue;
+      src.push(K("dZ2", k, r, q)); w.push(K("W2", k, c, u, v)); ts.push(term(g(S.dZ2, k, r, q), g(S.W2, k, c, u, v))); sc += g(S.dZ2, k, r, q) * g(S.W2, k, c, u, v); }
+    sums.push(sc); lines.push(`<i>dZ2[0,${k}]·W2[${k},${c}]:</i> ${ts.join(" + ")} = ${f(sc)}`); }
+  lines.push(`<b>dA1[0,${c},${i},${j}]</b> = ${sums.map(pv).join(" + ")} = <b>${f(g(S.dA1, c, i, j))}</b>`);
+  add({ stage: 3, block: "b-da1", map: "neck", group: "dA1", title: `dA1[0,${c},${i},${j}]`, reveal: [K("dA1", c, i, j)], src, w, calc: lines }); });
+maskStep("dZ1", "dA1", "Z1", "b-da1", "enc");
+
+/* ---- 4. backward dW ---- */
+function biasSteps(name, dz, block, map) {
+  const [KK, H, Wd] = S[dz].shape;
+  for (let k = 0; k < KK; k++) { const src = [], ts = []; eachIdx([H, Wd], ([i, j]) => { src.push(K(dz, k, i, j)); ts.push(pv(g(S[dz], k, i, j))); });
+    add({ stage: 4, block, map, group: "d" + name, title: `d${name}[${k}]`, reveal: [K("d" + name, k)], src, w: [],
+      calc: [`<i>sum of every cell of ${dz}[0,${k}]:</i>`, `<b>d${name}[${k}]</b> = ${ts.join(" + ")} = <b>${f(S["d" + name].d[k])}</b>`] }); }
+}
+eachIdx([4, 5], ([k, c]) => { const src = [], w = [], ts = [];
+  eachIdx([3, 3], ([i, j]) => { src.push(K("dZ", k, i, j)); w.push(K("C", c, i, j)); ts.push(term(g(S.dZ, k, i, j), g(S.C, c, i, j))); });
+  add({ stage: 4, block: "b-dw4", map: "head", group: "dW4", title: `dW4[${k},${c}]  (${CLS[k]} × ${SCH[c]})`, reveal: [K("dW4", k, c)], src, w,
+    calc: [`<i>dZ[0,${k}] (${CLS[k]}) times C[0,${c}] (${SCH[c]}), cell by cell:</i>`, `<b>dW4[${k},${c}]</b> = ${ts.join(" + ")} = <b>${f(g(S.dW4, k, c))}</b>`] }); });
+biasSteps("b4", "dZ", "b-dw4", "head");
+eachIdx([2, 2, 3, 3], ([c, k, u, v]) => { const src = [], w = [], ts = [];
+  eachIdx([2, 2], ([i, j]) => { const r = 2 * i + u - 1, q = 2 * j + v - 1; if (!inb(S.dU, [k, r, q])) return;
+    w.push(K("A2", c, i, j)); src.push(K("dU", k, r, q)); ts.push(`A2[0,${c},${i},${j}]·dU[0,${k},${r},${q}] = ${term(g(S.A2, c, i, j), g(S.dU, k, r, q))}`); });
+  add({ stage: 4, block: "b-dw3", map: "up", group: "dW3", title: `dW3[${c},${k},${u},${v}]`, reveal: [K("dW3", c, k, u, v)], src, w,
+    calc: [...ts.map((t, n) => (n ? "+ " : "  ") + t), `<b>dW3[${c},${k},${u},${v}]</b> = <b>${f(g(S.dW3, c, k, u, v))}</b>`] }); });
+biasSteps("b3", "dU", "b-dw3", "up");
+function convGradSteps(name, dz, inp, stride, block, map, chan) {
+  eachIdx(S[name].shape, ([k, c, u, v]) => { const src = [], w = [], ts = [];
+    eachIdx([2, 2], ([i, j]) => { const r = stride * i + u - 1, q = stride * j + v - 1; src.push(K(dz, k, i, j)); w.push(K(inp, c, r, q));
+      if (inb(S[inp], [c, r, q])) ts.push(`${dz}[0,${k},${i},${j}]·${inp}[0,${c},${r},${q}] = ${term(g(S[dz], k, i, j), g(S[inp], c, r, q))}`); });
+    const lines = ts.map((t, n) => (n ? "+ " : "  ") + t);
+    if (ts.length < 4) lines.push(`<span class="say">The other ${4 - ts.length} position${4 - ts.length > 1 ? "s fall" : " falls"} on the padding (= 0).</span>`);
+    lines.push(`<b>d${name}[${k},${c},${u},${v}]</b> = <b>${f(g(S["d" + name], k, c, u, v))}</b>`);
+    add({ stage: 4, block, map, group: "d" + name, title: `d${name}[${k},${c},${u},${v}]${chan ? "  (" + chan[c] + ")" : ""}`, reveal: [K("d" + name, k, c, u, v)], src, w, calc: lines }); });
+}
+convGradSteps("W2", "dZ2", "A1", 1, "b-dw2", "neck");
+biasSteps("b2", "dZ2", "b-dw2", "neck");
+convGradSteps("W1", "dZ1", "x", 2, "b-dw1", "enc", RGB);
+biasSteps("b1", "dZ1", "b-dw1", "enc");
+
+/* ---- 5. optimizer ---- */
+for (const [name, block, map] of [["W1", "b-s1", "enc"], ["b1", "b-s1", "enc"], ["W2", "b-s2", "neck"], ["b2", "b-s2", "neck"], ["W3", "b-s3", "up"], ["b3", "b-s3", "up"], ["W4", "b-s4", "head"], ["b4", "b-s4", "head"]]) {
+  const ex = []; eachIdx(S[name].shape, idx => { const gr = g(S["d" + name], ...idx); if (ex.length < 3 && Math.abs(gr) > 5e-4) ex.push(`${name}[${idx.join(",")}] = ${f(g(S[name], ...idx))} − 0.1·${pv(gr)} = <b>${f(g(S[name + "_new"], ...idx))}</b>`); });
+  add({ stage: 5, block, map, group: name + "_new", title: `${name} ← ${name} − lr · d${name}`, reveal: keysOf(name + "_new"), src: keysOf("d" + name), w: keysOf(name),
+    calc: [`<span class="say">Every entry moves by 0.1 times its own gradient. Entries whose gradient is 0 stay the same. Examples:</span>`, ...ex] });
+}
+add({ stage: 5, block: "b-zg", group: "zg", title: "optimizer.zero_grad()", reveal: ["flag:zg"], src: [], w: [],
+  calc: [`<span class="say">PyTorch accumulates gradients into .grad on every backward call. Clearing them keeps the next iteration from adding to the old values.</span>`, `W1.grad, b1.grad, …, W4.grad, b4.grad ← 0`] });
+add({ stage: 5, block: "b-zg", group: "L2", title: "Forward again with the new weights", reveal: [K("L2", 0)], src: [K("L", 0)], w: [],
+  calc: [`<b>L new</b> = <b>${f(S.L2.d[0])}</b>   <i>(before the update: ${f(S.L.d[0])}, down by ${f(S.L.d[0] - S.L2.d[0])})</i>`, `<span class="say">One SGD step moved all 150 parameters in the direction that lowers the loss. Repeating these 5 stages many times is training.</span>`] });
+
+/* ============================== page structure ============================== */
+const SH = { x: "(1, 3, 3, 3)", y: "(1, 3, 3)", Z1: "(1, 2, 2, 2)", A1: "(1, 2, 2, 2)", Z2: "(1, 2, 2, 2)", A2: "(1, 2, 2, 2)", U: "(1, 2, 3, 3)", C: "(1, 5, 3, 3)", Z: "(1, 4, 3, 3)", P: "(1, 4, 3, 3)",
+  pl: "(1, 3, 3)", pred: "(1, 3, 3)", L: "scalar", L2: "scalar", dZ: "(1, 4, 3, 3)", dU: "(1, 2, 3, 3)", dA2: "(1, 2, 2, 2)", dZ2: "(1, 2, 2, 2)", dA1: "(1, 2, 2, 2)", dZ1: "(1, 2, 2, 2)",
+  W1: "(2, 3, 3, 3)", W2: "(2, 2, 3, 3)", W3: "(2, 2, 3, 3)", W4: "(4, 5, 1, 1)", b1: "(2,)", b2: "(2,)", b3: "(2,)", b4: "(4,)" };
+const NAME = { pl: "ℓ", pred: "argmax P", L2: "L new" };
+const CHAN = { x: RGB, C: SCH, Z: CLS, P: CLS, dZ: CLS };
+const ACT = new Set(["x", "Z1", "A1", "Z2", "A2", "U", "C"]);
+const isParam = name => /^d?[Wb]\d/.test(name);
+function fam(name) { if (name === "y" || name === "pred") return "cls"; if (name[0] === "d") return "grad"; if (isParam(name)) return "par"; return ACT.has(name) ? "act" : "Z"; }
+function baseOf(name) { return name.replace(/^d(?=[Wb]\d)/, "").replace(/_new$/, ""); }
+function shapeOf(name) { return SH[name] || SH[baseOf(name)]; }
+function dispName(name) { if (NAME[name]) return NAME[name]; return name.replace(/_new$/, " new"); }
+
+const v = (t, o) => Object.assign({ t }, o || {});
+const HM = { rows: CLS, cols: SCH };
+const STAGES = [
+  { n: 1, code: "out = model(x)", say: "Data follows the U: down through the encoder, across the neck, up through the decoder, concatenated with x, then through the head. Weights are random integers in {−1, 0, 1}.",
+    blocks: [
+      { id: "b-enc", defs: [["enc = nn.Conv2d(3, 2, kernel_size=3, stride=2, padding=1)", "3 input channels (R, G, B) → 2 output channels, 3×3 kernel, stride 2, padding 1. Its weight is W1, its bias is b1."], ["F.relu(·)", "max(0, ·) on every cell."]], title: "Encoder", code: "a1 = F.relu(enc(x))", items: [v("x", { pad: 1, note: "grey border = padding 1" }), "∗", v("W1", { bias: "b1" }), "=", v("Z1"), "ReLU →", v("A1")],
+        fx: ["Z1[0,k,i,j] = Σ<sub>c,u,v</sub> x<sub>pad</sub>[0,c, 2i+u, 2j+v] · W1[k,c,u,v] + b1[k]", "A1 = max(0, Z1)", "<span class='say'>W1 has shape (out=2, in=3, 3, 3). With stride 2 the window jumps 2 cells, so the 3×3 image shrinks to 2×2. Z1 is the encoder output before ReLU, A1 after.</span>"] },
+      { id: "b-neck", defs: [["neck = nn.Conv2d(2, 2, kernel_size=3, padding=1)", "2 → 2 channels, 3×3 kernel, stride 1, padding 1, so the size stays 2×2. Weight W2, bias b2."]], title: "Neck", code: "a2 = F.relu(neck(a1))", items: [v("A1", { pad: 1 }), "∗", v("W2", { bias: "b2" }), "=", v("Z2"), "ReLU →", v("A2")],
+        fx: ["Z2[0,k,i,j] = Σ<sub>c,u,v</sub> A1<sub>pad</sub>[0,c, i+u, j+v] · W2[k,c,u,v] + b2[k]", "A2 = max(0, Z2)"] },
+      { id: "b-up", defs: [["up = nn.ConvTranspose2d(2, 2, kernel_size=3, stride=2, padding=1)", "2 → 2 channels; a transposed convolution that upsamples 2×2 back to 3×3. Weight W3, bias b3."]], title: "Decoder (up-convolution)", code: "u = up(a2)", items: [v("A2"), "∗ᵀ", v("W3", { bias: "b3" }), "=", v("U")],
+        fx: ["U[0,k,p,q] = Σ<sub>c,i,j</sub> A2[0,c,i,j] · W3[c,k, p+1−2i, q+1−2j] + b3[k]", "<span class='say'>Only terms whose kernel index lies in 0..2 are added. A ConvTranspose2d weight has shape (in=2, out=2, 3, 3), the reverse of Conv2d. Another way to see it: every A2 cell multiplies the whole kernel and stamps it on the output, 2 cells apart.</span>"] },
+      { id: "b-head", defs: [["torch.cat([u, x], dim=1)", "stacks u (2 channels) and x (3 channels) along dim 1, the channel axis. No parameters."], ["head = nn.Conv2d(5, 4, kernel_size=1)", "5 channels → 4 classes with a 1×1 kernel. Weight W4, bias b4."]], title: "Skip connection and head", code: "c = torch.cat([u, x], dim=1); out = head(c)", items: [v("C", { note: "= cat([U, x])" }), "∗", [v("W4", HM), v("b4")], "=", v("Z", { note: "logits" })],
+        fx: ["C = cat([U, x], dim=1)", "Z[0,k,i,j] = Σ<sub>c</sub> C[0,c,i,j] · W4[k,c,0,0] + b4[k]", "<span class='say'>A 1×1 convolution: at every pixel, a 4×5 matrix multiplies the 5 channel values of that pixel.</span>"] },
+    ] },
+  { n: 2, code: "loss = F.cross_entropy(out, y)", say: "F.cross_entropy does two things in one call: a softmax over the channel axis (dim=1) at every pixel, then −ln of the true class probability, averaged over all pixels.",
+    blocks: [
+      { id: "b-soft", defs: [["out", "the logits Z from stage 1, shape (1, 4, 3, 3): one score per class per pixel."], ["dim=1", "normalise over the channel axis, so the 4 class values of each pixel sum to 1."]], title: "Softmax over channels", code: "P = F.softmax(out, dim=1)", items: [v("Z"), "softmax →", v("P", { note: "4 masks; each pixel sums to 1" }), v("pred")],
+        fx: ["P[0,k,i,j] = e<sup>Z[0,k,i,j]</sup> / Σ<sub>c</sub> e<sup>Z[0,c,i,j]</sup>"] },
+      { id: "b-loss", defs: [["y", "the label map, shape (1, 3, 3): one class index per pixel."], ["F.cross_entropy(out, y)", "runs the softmax above and this step in a single call."]], title: "Cross-entropy", code: "L = mean(−log P[true class])", items: [v("y", { note: "0 person · 1 background · 2 car · 3 tree" }), v("pl", { note: "per-pixel loss" }), "mean →", v("L")],
+        fx: ["ℓ[i,j] = −ln P[0, y[0,i,j], i, j]", "L = (1/9) · Σ<sub>i,j</sub> ℓ[i,j]"] },
+    ] },
+  { n: 3, code: "loss.backward()  # part 1: gradients of the activations", say: "The gradient flows back along the same U, from the logits to the encoder. At each layer we compute how much the loss changes when that activation changes. A leading d means ∂L/∂ of that tensor.",
+    blocks: [
+      { id: "b-dz", defs: [["∂L/∂Z", "how much the loss L changes per unit change of each logit. The page calls it dZ."], ["9", "the number of pixels the loss was averaged over."]], title: "Through softmax + cross-entropy", code: "dZ = ∂L/∂Z", items: [v("P"), "−", v("y", { note: "as one-hot" }), "→", v("dZ")],
+        fx: ["dZ[0,k,i,j] = (P[0,k,i,j] − 1[k = y[0,i,j]]) / 9", "<span class='say'>The true class gets a negative gradient (its logit should go up); the wrong classes get positive gradients (their logits should go down).</span>"] },
+      { id: "b-du", defs: [["W4 = head.weight", "the same 4×5 matrix used in the forward pass, now read column by column."], ["dC[:, 0:2]", "the first 2 channels of dC, the ones that came from U in the concat."]], title: "Through the head and the concat", code: "dC = ∂L/∂C; dU = dC[:, 0:2]", items: [v("dZ"), "∗", v("W4", HM), "→", v("dU", { note: "= dC[:, 0:2]" })],
+        fx: ["dC[0,c,i,j] = Σ<sub>k</sub> dZ[0,k,i,j] · W4[k,c,0,0]", "dU = dC[:, 0:2]", "<span class='say'>The concat splits the gradient in two: the first 2 channels go back to U, the last 3 to x. x is data, not a parameter, so that part is not needed.</span>"] },
+      { id: "b-da2", defs: [["W3 = up.weight", "the decoder kernel from the forward pass."], ["1[Z2 > 0]", "1 where the neck ReLU let the value through, 0 where it clipped it."]], title: "Through the decoder and the neck ReLU", code: "dA2 = ∂L/∂A2; dZ2 = ∂L/∂Z2", items: [v("dU"), "∗", v("W3"), "→", v("dA2"), "⊙ 1[Z2 > 0] →", v("dZ2")],
+        fx: ["dA2[0,c,i,j] = Σ<sub>k,u,v</sub> dU[0,k, 2i+u−1, 2j+v−1] · W3[c,k,u,v]", "dZ2 = dA2 ⊙ 1[Z2 &gt; 0]", "<span class='say'>The backward pass of ConvTranspose2d is a stride-2 convolution, the same form as the encoder's forward pass.</span>"] },
+      { id: "b-da1", defs: [["W2 = neck.weight", "the neck kernel from the forward pass."], ["1[Z1 > 0]", "1 where the encoder ReLU let the value through, 0 where it clipped it."]], title: "Through the neck and the encoder ReLU", code: "dA1 = ∂L/∂A1; dZ1 = ∂L/∂Z1", items: [v("dZ2"), "∗", v("W2"), "→", v("dA1"), "⊙ 1[Z1 > 0] →", v("dZ1")],
+        fx: ["dA1[0,c,i,j] = Σ<sub>k,u,v</sub> dZ2[0,k, i−u+1, j−v+1] · W2[k,c,u,v]", "dZ1 = dA1 ⊙ 1[Z1 &gt; 0]"] },
+    ] },
+  { n: 4, code: "loss.backward()  # part 2: gradients of the parameters (.grad)", say: "Each weight gradient is the sum of (output gradient) × (the input that weight multiplied in the forward pass). dW here is exactly W.grad in PyTorch.",
+    blocks: [
+      { id: "b-dw4", defs: [["head = nn.Conv2d(5, 4, kernel_size=1)", "head.weight is W4 and head.bias is b4."], [".grad", "where backward() stores the gradient: head.weight.grad = dW4, head.bias.grad = db4."]], title: "Head", code: "head.weight.grad, head.bias.grad", items: [v("dZ"), "×", v("C"), "→", [v("dW4", HM), v("db4")]],
+        fx: ["dW4[k,c] = Σ<sub>i,j</sub> dZ[0,k,i,j] · C[0,c,i,j]", "db4[k] = Σ<sub>i,j</sub> dZ[0,k,i,j]"] },
+      { id: "b-dw3", defs: [["up = nn.ConvTranspose2d(2, 2, kernel_size=3, stride=2, padding=1)", "up.weight is W3 and up.bias is b3."], [".grad", "up.weight.grad = dW3, up.bias.grad = db3."]], title: "Decoder", code: "up.weight.grad, up.bias.grad", items: [v("A2"), "×", v("dU"), "→", v("dW3", { bias: "db3" })],
+        fx: ["dW3[c,k,u,v] = Σ<sub>i,j</sub> A2[0,c,i,j] · dU[0,k, 2i+u−1, 2j+v−1]", "db3[k] = Σ<sub>p,q</sub> dU[0,k,p,q]"] },
+      { id: "b-dw2", defs: [["neck = nn.Conv2d(2, 2, kernel_size=3, padding=1)", "neck.weight is W2 and neck.bias is b2."], [".grad", "neck.weight.grad = dW2, neck.bias.grad = db2."]], title: "Neck", code: "neck.weight.grad, neck.bias.grad", items: [v("dZ2"), "×", v("A1", { pad: 1 }), "→", v("dW2", { bias: "db2" })],
+        fx: ["dW2[k,c,u,v] = Σ<sub>i,j</sub> dZ2[0,k,i,j] · A1<sub>pad</sub>[0,c, i+u, j+v]", "db2[k] = Σ<sub>i,j</sub> dZ2[0,k,i,j]"] },
+      { id: "b-dw1", defs: [["enc = nn.Conv2d(3, 2, kernel_size=3, stride=2, padding=1)", "enc.weight is W1 and enc.bias is b1."], [".grad", "enc.weight.grad = dW1, enc.bias.grad = db1."]], title: "Encoder", code: "enc.weight.grad, enc.bias.grad", items: [v("dZ1"), "×", v("x", { pad: 1 }), "→", v("dW1", { bias: "db1" })],
+        fx: ["dW1[k,c,u,v] = Σ<sub>i,j</sub> dZ1[0,k,i,j] · x<sub>pad</sub>[0,c, 2i+u, 2j+v]", "db1[k] = Σ<sub>i,j</sub> dZ1[0,k,i,j]"] },
+    ] },
+  { n: 5, code: "optimizer.step(); optimizer.zero_grad()", say: "SGD with lr = 0.1 moves every parameter against its gradient. Then .grad is cleared, ready for the next iteration.",
+    blocks: [
+      { id: "b-s1", defs: [["optimizer = torch.optim.SGD(model.parameters(), lr=0.1)", "plain SGD; 0.1 is the learning rate lr."], ["W1, dW1", "enc.weight and enc.weight.grad (b1, db1 for the bias)."]], title: "Encoder", code: "W1 ← W1 − 0.1 · dW1", items: [v("W1", { bias: "b1" }), "− 0.1 ×", v("dW1", { bias: "db1" }), "=", v("W1_new", { bias: "b1_new" })], fx: ["W ← W − lr · W.grad      b ← b − lr · b.grad      (lr = 0.1)"] },
+      { id: "b-s2", defs: [["W2, dW2", "neck.weight and neck.weight.grad (b2, db2 for the bias)."]], title: "Neck", code: "W2 ← W2 − 0.1 · dW2", items: [v("W2", { bias: "b2" }), "− 0.1 ×", v("dW2", { bias: "db2" }), "=", v("W2_new", { bias: "b2_new" })] },
+      { id: "b-s3", defs: [["W3, dW3", "up.weight and up.weight.grad (b3, db3 for the bias)."]], title: "Decoder", code: "W3 ← W3 − 0.1 · dW3", items: [v("W3", { bias: "b3" }), "− 0.1 ×", v("dW3", { bias: "db3" }), "=", v("W3_new", { bias: "b3_new" })] },
+      { id: "b-s4", defs: [["W4, dW4", "head.weight and head.weight.grad (b4, db4 for the bias)."]], title: "Head", code: "W4 ← W4 − 0.1 · dW4", items: [[v("W4", HM), v("b4")], "− 0.1 ×", [v("dW4", HM), v("db4")], "=", [v("W4_new", HM), v("b4_new")]] },
+      { id: "b-zg", defs: [["optimizer.zero_grad()", "sets the .grad of every parameter the optimizer holds back to 0."]], title: "zero_grad and a re-check", code: "optimizer.zero_grad()", custom: true },
+    ] },
+];
+
+/* ============================== rendering ============================== */
+if (typeof document !== "undefined") {
+const $ = s => document.querySelector(s);
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+const NS = [1, 2, 3, 4, 5];
+const local = [[]].concat(NS.map(n => steps.filter(s => s.stage === n)));   // each stage owns its steps
+local.forEach(l => l.forEach((s, i) => s.li = i));
+const reg = {}; NS.forEach(n => reg[n] = {});                                // stage -> key -> elements
+let RS = 1;                                                                  // stage being rendered
+function register(key, e) { (reg[RS][key] = reg[RS][key] || []).push(e); }
+function cell(name, idx, isPad) {
+  const key = K(name, ...idx), e = el("div", "cell " + fam(name)), n = RS;
+  e.dataset.key = key;
+  if (isPad) { e.classList.add("pad"); e.textContent = "0"; e.title = "padding"; }
+  else {
+    const val = g(S[name], ...idx); e.textContent = f(val); e.title = `${dispName(name)}[${idx.join(",")}] = ${val}`;
+    if (fam(name) === "cls") e.dataset.cls = val; else if (val === 0) e.classList.add("zero");
+    if (key in revealAt && steps[revealAt[key]].stage === n) { e.classList.add("click"); e.addEventListener("click", () => { stop(); go(n, steps[revealAt[key]].li, false); }); }
+  }
+  register(key, e); return e;
+}
+function grid(name, prefix, R, Cn, o) {
+  const pad = o.pad || 0, gEl = el("div", "grid"), hasLab = o.rows && o.cols;
+  gEl.style.gridTemplateColumns = (hasLab ? "auto " : "") + `repeat(${Cn + 2 * pad}, var(--cw))`;
+  if (hasLab) { gEl.append(el("div", "lab")); o.cols.forEach(c => gEl.append(el("div", "lab", c))); }
+  for (let r = -pad; r < R + pad; r++) {
+    if (hasLab) gEl.append(el("div", "lab rowl", o.rows[r]));
+    for (let c = -pad; c < Cn + pad; c++) gEl.append(cell(name, [...prefix, r, c], r < 0 || c < 0 || r >= R || c >= Cn));
+  }
+  return gEl;
+}
+/* Channels stack top to bottom, as in the reference demo. For weights each column is one
+   output channel (one filter) and each row is one input channel, with its bias underneath. */
+function tensorView(o) {
+  const name = o.t, t = S[name], sh = t.shape, box = el("div", "tensor" + (WIDE[name] ? " wide" : ""));
+  const head = `<span class="tn">${dispName(name)}</span><span class="ts">${shapeOf(name)}</span>` + (o.bias ? `<span class="tn">${dispName(o.bias)}</span><span class="ts">${shapeOf(o.bias)}</span>` : "");
+  box.append(el("div", "th", head + (o.note ? `<span class="tnote">${o.note}</span>` : "")));
+  const sl = el("div", "slices"), short = nm => dispName(nm).replace(" new", "′"), base = short(name);
+  const mk = (label, gEl) => { const s = el("div", "slice"); if (label) s.append(el("div", "sl", label)); s.append(gEl); return s; };
+  const line = (nm, n) => { const gEl = el("div", "grid"); gEl.style.gridTemplateColumns = `repeat(${n}, var(--cw))`; return gEl; };
+  if (sh.length === 1) { const gEl = line(name, sh[0]); for (let k = 0; k < sh[0]; k++) gEl.append(cell(name, [k])); sl.append(mk("", gEl)); }
+  else if (sh.length === 2) sl.append(mk("", grid(name, [], sh[0], sh[1], o)));
+  else if (sh.length === 3) { const col = el("div", "scol"), ch = CHAN[name];
+    for (let c = 0; c < sh[0]; c++) col.append(mk(`${base}[0,${c}]${ch ? " " + ch[c] : ""}`, grid(name, [c], sh[1], sh[2], o))); sl.append(col); }
+  else { const tr = baseOf(name) === "W3", nOut = tr ? sh[1] : sh[0], nIn = tr ? sh[0] : sh[1], row = el("div", "srow");
+    for (let k = 0; k < nOut; k++) { const col = el("div", "scol");
+      for (let c = 0; c < nIn; c++) { const idx = tr ? [c, k] : [k, c]; col.append(mk(`${base}[${idx.join(",")}]`, grid(name, idx, sh[2], sh[3], o))); }
+      if (o.bias) { const gEl = line(o.bias, 1); gEl.append(cell(o.bias, [k])); col.append(mk(`${short(o.bias)}[${k}]`, gEl)); }
+      row.append(col); }
+    sl.append(row); }
+  box.append(sl); return box;
+}
+function renderItems(items) {
+  const row = el("div", "row");
+  for (const it of items) {
+    if (typeof it === "string") row.append(el("div", "op", it));
+    else if (Array.isArray(it)) { const stck = el("div", "stack"); it.forEach(x => stck.append(tensorView(x))); row.append(stck); }
+    else row.append(tensorView(it));
+  }
+  return row;
+}
+const stagesEl = $("#stages"); stagesEl.style.cssText = "display:flex;flex-direction:column;gap:34px";
+const secs = {};
+for (const sg of STAGES) {
+  RS = sg.n;
+  const sec = el("section", "stage"); sec.id = "stage-" + sg.n; secs[sg.n] = sec;
+  sec.append(el("header", "", `<div class="hl"><span class="num">${sg.n}</span><h2>${STAGE[sg.n]}</h2><code>${sg.code}</code></div>
+    <div class="ctl"><button data-a="reset">⏮ Reset</button><button data-a="prev">◀ Back</button><button data-a="next" class="primary">Next ▶</button><button data-a="play">Play</button><button data-a="skip">Finish tensor ⏭</button><button data-a="end">Run all ⏩</button><select class="spd" aria-label="Playback speed"><option value="1400">Slow</option><option value="650" selected>Medium</option><option value="220">Fast</option></select><span class="cnt"></span><span class="pbar"><span></span></span></div>`));
+  sec.append(el("p", "", sg.say));
+  for (const b of sg.blocks) {
+    const blk = el("div", "block"); blk.id = b.id;
+    blk.append(el("h3", "", `${b.title} <code>${b.code}</code>`));
+    if (b.defs) blk.append(el("div", "defs", b.defs.map(([c, t]) => `<div><code>${c}</code><span>${t}</span></div>`).join("")));
+    if (b.custom) {
+      const flag = el("div", "flag", `<span class="when-off">zero_grad has not run yet: every .grad still holds the value computed in stage 4.</span><span class="when-on">zero_grad has run: every .grad (W1, b1, W2, b2, W3, b3, W4, b4) is 0.</span>`);
+      flag.dataset.key = "flag:zg"; register("flag:zg", flag); blk.append(flag);
+      const res = el("div", "result"); res.append(tensorView(v("L", { note: "before the update" })), el("div", "op", "→ forward again →"), tensorView(v("L2", { note: "after one SGD step" }))); res.querySelector(".op").style.marginTop = "0"; res.querySelector(".op").style.alignSelf = "center"; blk.append(res);
+    } else blk.append(renderItems(b.items));
+    if (b.fx) blk.append(el("div", "fx", b.fx.map(x => `<div>${x}</div>`).join("")));
+    blk.append(el("div", "calc idle"));
+    blk.insertAdjacentHTML("beforeend", '<svg class="wires" aria-hidden="true"></svg>');
+    sec.append(blk);
+  }
+  stagesEl.append(sec);
+}
+
+/* ============================== stepping: one independent cursor per stage ============================== */
+const cur = [0, -1, -1, -1, -1, -1], lit = { 1: [], 2: [], 3: [], 4: [], 5: [] };
+let active = 1, timer = null, timerStage = 0, speed = 650;
+const isBias = k => /^d?b\d/.test(k.split(":")[0]);
+/* Lines from the cells being read to the cells they are multiplied with (or to the result). */
+function wires(n) {
+  secs[n].querySelectorAll("svg.wires").forEach(s => s.innerHTML = "");
+  const s = local[n][cur[n]]; if (!s || n === 5) return;
+  const blk = document.getElementById(s.block), svg = blk.querySelector("svg.wires"), o = blk.getBoundingClientRect();
+  const els = (keys, noBias) => keys.filter(k => !(noBias && isBias(k))).flatMap(k => (reg[n][k] || []).filter(e => blk.contains(e)));
+  const box = list => { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const e of list) { const r = e.getBoundingClientRect(); x0 = Math.min(x0, r.left); y0 = Math.min(y0, r.top); x1 = Math.max(x1, r.right); y1 = Math.max(y1, r.bottom); }
+    return { x0: x0 - o.left - blk.clientLeft, y0: y0 - o.top - blk.clientTop, x1: x1 - o.left - blk.clientLeft, y1: y1 - o.top - blk.clientTop }; };
+  const groups = list => { const m = new Map(); for (const e of list) { const p = e.parentElement; if (!m.has(p)) m.set(p, []); m.get(p).push(e); } return [...m.values()].map(box); };
+  let out = ""; const ln = (a, b, c, d) => out += `<line x1="${a.toFixed(1)}" y1="${b.toFixed(1)}" x2="${c.toFixed(1)}" y2="${d.toFixed(1)}"/>`;
+  const sE = els(s.src, true), wE = els(s.w, true), A = groups(sE), W = groups(wE), Tg = groups(els(s.tgt, false));
+  if (W.length) {
+    if (A.length === W.length) A.forEach((a, i) => { const b = W[i]; ln(a.x0, a.y0, b.x0, b.y0); ln(a.x0, a.y1, b.x0, b.y1); ln(a.x1, a.y0, b.x1, b.y0); ln(a.x1, a.y1, b.x1, b.y1); });
+    else if (sE.length === wE.length) sE.forEach((e, i) => { const a = box([e]), b = box([wE[i]]); ln(a.x1, (a.y0 + a.y1) / 2, b.x0, (b.y0 + b.y1) / 2); });
+  } else if (Tg.length) {
+    const m = A.length % Tg.length === 0 ? A.length : Math.min(A.length, Tg.length);
+    for (let i = 0; i < m; i++) { const a = A[i], b = Tg[i % Tg.length]; ln(a.x1, a.y0, b.x0, b.y0); ln(a.x1, a.y1, b.x0, b.y1); }
+  }
+  svg.innerHTML = out;
+}
+const blockTitle = {}; STAGES.forEach(sg => sg.blocks.forEach(b => blockTitle[b.id] = b.title));
+function paint(n, scroll) {
+  const sec = secs[n], L = local[n], s = L[cur[n]];
+  for (const key in reg[n]) { const at = revealAt[key]; if (at === undefined) continue;
+    const hid = steps[at].stage === n && steps[at].li > cur[n];             // tensors from earlier stages are always filled in
+    for (const e of reg[n][key]) { if (e.classList.contains("flag")) e.classList.toggle("on", !hid); else e.classList.toggle("empty", hid); } }
+  for (const e of lit[n]) e.classList.remove("tgt", "src", "wsrc"); lit[n] = [];
+  sec.querySelectorAll(".block").forEach(blk => {                            // each block keeps the last calculation done in it
+    blk.classList.toggle("cur", !!s && s.block === blk.id);
+    let last = null; for (let i = cur[n]; i >= 0; i--) if (L[i].block === blk.id) { last = L[i]; break; }
+    const c = blk.querySelector(".calc"); c.classList.toggle("idle", !(s && s.block === blk.id));
+    c.innerHTML = last ? `<div class="ct">${s && s === last ? "Computing" : "Last calculation in this block"}<b>${last.title}</b></div>` + last.calc.map(l => `<div>${l}</div>`).join("")
+      : `<div class="say">Nothing computed in this block yet. Press Next ▶ and the calculation for the current cell, with the real numbers plugged in, appears here under the formula.</div>`;
+  });
+  if (s) {
+    const mark = (keys, cls) => { for (const k of keys) for (const e of reg[n][k] || []) { e.classList.add(cls); lit[n].push(e); } };
+    mark(s.src, "src"); mark(s.w, "wsrc"); mark(s.tgt, "tgt");
+    if (scroll) {
+      const blk = document.getElementById(s.block), r = blk.getBoundingClientRect();
+      const top = Math.max(0, sec.querySelector("header").getBoundingClientRect().bottom) + 10, bot = window.innerHeight - 10;
+      let dy = 0;
+      if (r.height <= bot - top) { if (r.top < top) dy = r.top - top; else if (r.bottom > bot) dy = r.bottom - bot; }
+      else { const t = (blk.querySelector(".tgt") || blk).getBoundingClientRect(), c = blk.querySelector(".calc").getBoundingClientRect();
+        if (c.bottom > bot) dy = Math.min(c.bottom - bot, t.top - top); else if (t.top < top) dy = t.top - top; }
+      if (Math.abs(dy) > 1) window.scrollBy({ top: dy, behavior: "auto" });
+    }
+  }
+  wires(n);
+  sec.querySelector(".cnt").innerHTML = `Step <b>${cur[n] + 1}</b> / ${L.length}`;
+  sec.querySelector(".pbar span").style.width = (cur[n] + 1) / L.length * 100 + "%";
+  const q = a => sec.querySelector(`[data-a="${a}"]`);
+  q("reset").disabled = q("prev").disabled = cur[n] < 0;
+  q("next").disabled = q("skip").disabled = q("end").disabled = cur[n] >= L.length - 1;
+  q("play").textContent = timer && timerStage === n ? "Pause" : "Play";
+}
+function paintTray() {
+  const n = active, s = local[n][cur[n]];
+  NS.forEach(m => secs[m].classList.toggle("active", m === n));
+  document.querySelectorAll(".umap g.cur, pre.code .ln.cur").forEach(e => e.classList.remove("cur"));
+  document.querySelectorAll("pre.code .ln[data-stage]").forEach(e => { if (e.dataset.stage.split(" ").includes(String(n))) e.classList.add("cur"); });
+  if (s && s.map) { const m = document.querySelector(`.umap g[data-map="${s.map}"]`); if (m) m.classList.add("cur"); }
+}
+function go(n, i, scroll) {
+  active = n; cur[n] = Math.max(-1, Math.min(local[n].length - 1, i));
+  if (cur[n] >= local[n].length - 1 && timerStage === n) stop();
+  paint(n, scroll !== false); paintTray();
+}
+function skip(n) { const L = local[n]; let i = cur[n] + 1; if (i >= L.length) return; const grp = L[i].group; while (i + 1 < L.length && L[i + 1].group === grp) i++; go(n, i); }
+function stop() { if (timer) { clearInterval(timer); timer = null; const n = timerStage; timerStage = 0; paint(n, false); } }
+function play(n) {
+  if (timer && timerStage === n) return stop();
+  stop(); if (cur[n] >= local[n].length - 1) go(n, -1, false);
+  timerStage = n; timer = setInterval(() => go(n, cur[n] + 1), speed); active = n; paint(n, false); paintTray();
+}
+for (const n of NS) {
+  secs[n].querySelector(".ctl").addEventListener("click", e => {
+    const a = e.target.closest("button"); if (!a || a.disabled) return;
+    const act = a.dataset.a; if (act !== "play") stop();
+    if (act === "next") go(n, cur[n] + 1); else if (act === "prev") go(n, cur[n] - 1);
+    else if (act === "reset") go(n, -1, false); else if (act === "skip") skip(n);
+    else if (act === "end") go(n, local[n].length - 1); else play(n);
+  });
+  secs[n].addEventListener("pointerdown", () => { if (active !== n) { active = n; paintTray(); } });
+}
+document.querySelectorAll(".spd").forEach(sel => sel.onchange = () => { speed = +sel.value; document.querySelectorAll(".spd").forEach(o => o.value = sel.value); if (timer) { const n = timerStage; stop(); play(n); } });
+window.addEventListener("resize", () => NS.forEach(wires));
+document.addEventListener("keydown", e => {
+  if (e.target.closest("select, input, textarea")) return;
+  if (e.key === "ArrowRight") { e.preventDefault(); stop(); go(active, cur[active] + 1); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); stop(); go(active, cur[active] - 1); }
+  else if (e.key === " " && !e.target.closest("button")) { e.preventDefault(); play(active); }
+});
+NS.forEach(n => paint(n, false)); paintTray();
+}
+
+if (typeof module !== "undefined") module.exports = { S, steps, f };
+</script>
+</body>
+</html>
