@@ -84,7 +84,12 @@ ninja.data = [{
           section: "News",},{id: "news-a-new-paper-deep-learning-prediction-of-weld-bead-geometry-during-multi-pass-multi-layer-welding-process-has-been-published-in-the-journal-engineering-applications-of-artificial-intelligence",
           title: 'A new paper, “Deep learning prediction of weld bead geometry during multi-pass multi-layer...',
           description: "",
-          section: "News",},{
+          section: "News",},{id: "projects-mini-u-net-step-by-step",
+          title: 'Mini U-Net step by step',
+          description: "One PyTorch training iteration of a tiny U-Net, computed cell by cell.",
+          section: "Projects",handler: () => {
+              window.location.href = "/projects/1_mini_unet/";
+            },},{
         id: 'social-email',
         title: 'email',
         section: 'Socials',
